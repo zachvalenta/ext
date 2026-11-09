@@ -8,6 +8,7 @@ ext notes/ --tree           # Catppuccin ANSI-styled boxed tree output
 ext notes/ --outline        # plain outline output
 ext notes/ --json           # JSON output
 ext notes/ --yaml           # concise YAML output
+ext notes/ --json --depth=2 # paths plus top-level headings
 ext notes/ --json --output=headings.json
 ext notes/ --yaml --output=headings.yaml
 ext notes/ --style=never --tree

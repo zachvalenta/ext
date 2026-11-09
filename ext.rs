@@ -28,6 +28,16 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
+fn parse_depth(value: &str) -> Result<usize, String> {
+    let depth = value
+        .parse::<usize>()
+        .map_err(|_| format!("`{value}` is not a positive integer"))?;
+    if depth == 0 {
+        return Err("depth must be at least 1".to_string());
+    }
+    Ok(depth)
+}
+
 #[derive(Debug, Parser)]
 #[command(about = "Extract heading-based outline trees from Markdown files.")]
 #[command(group(ArgGroup::new("output_mode").args(["tree", "outline", "json", "yaml", "tui"]).multiple(false)))]
@@ -52,6 +62,10 @@ struct Args {
 
     #[arg(long)]
     tui: bool,
+
+    /// Limit output to this many levels of the heading tree.
+    #[arg(short, long, value_parser = parse_depth)]
+    depth: Option<usize>,
 
     #[arg(long)]
     output: Option<PathBuf>,
@@ -136,7 +150,7 @@ fn run() -> Result<(), String> {
         return Err("No Markdown files found.".to_string());
     }
 
-    let records = file_records(&files, &config)?;
+    let records = limit_records_depth(file_records(&files, &config)?, args.depth);
     let format = selected_format(&args);
 
     if format == OutputFormat::Tui {
@@ -307,6 +321,33 @@ fn extract_heading_tree(md_text: &str, config: &Config) -> Vec<Node> {
         .map(|path| path.into_iter().collect::<Vec<_>>())
         .collect::<HashSet<_>>();
     filter_tree(&tree, &ignored, config.ignore_mode, &[])
+}
+
+fn limit_records_depth(records: Vec<FileRecord>, depth: Option<usize>) -> Vec<FileRecord> {
+    let Some(depth) = depth else {
+        return records;
+    };
+    // File paths are the first output level; headings begin at level two.
+    let heading_depth = depth.saturating_sub(1);
+
+    records
+        .into_iter()
+        .map(|record| FileRecord {
+            path: record.path,
+            headings: limit_tree_depth(record.headings, heading_depth),
+        })
+        .collect()
+}
+
+fn limit_tree_depth(mut nodes: Vec<Node>, depth: usize) -> Vec<Node> {
+    if depth == 0 {
+        return Vec::new();
+    }
+
+    for node in &mut nodes {
+        node.children = limit_tree_depth(std::mem::take(&mut node.children), depth - 1);
+    }
+    nodes
 }
 
 fn flat_headings(md_text: &str) -> Vec<Node> {
@@ -1191,8 +1232,10 @@ fn render_yaml(records: &[FileRecord]) -> Result<String, String> {
 
     for record in records {
         lines.push(format!("- path: {}", yaml_string(&record.path)?));
-        lines.push("  children:".to_string());
-        render_yaml_nodes(&record.headings, 4, &mut lines)?;
+        if !record.headings.is_empty() {
+            lines.push("  children:".to_string());
+            render_yaml_nodes(&record.headings, 4, &mut lines)?;
+        }
     }
 
     Ok(lines.join("\n"))
@@ -1616,6 +1659,47 @@ fn should_style(style: StyleMode, writing_to_file: bool) -> bool {
 
 fn bold(text: &str) -> String {
     format!("\x1b[1m{text}\x1b[22m")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{limit_records_depth, limit_tree_depth, render_yaml, FileRecord, Node};
+
+    fn node(text: &str, children: Vec<Node>) -> Node {
+        Node {
+            text: text.to_string(),
+            level: 1,
+            children,
+        }
+    }
+
+    #[test]
+    fn depth_one_returns_file_paths_without_headings() {
+        let records = vec![FileRecord {
+            path: "note.md".to_string(),
+            headings: vec![node("root", Vec::new())],
+        }];
+
+        let limited = limit_records_depth(records, Some(1));
+
+        assert_eq!(limited[0].path, "note.md");
+        assert!(limited[0].headings.is_empty());
+        assert_eq!(render_yaml(&limited).unwrap(), "- path: \"note.md\"");
+    }
+
+    #[test]
+    fn depth_limit_keeps_only_requested_tree_levels() {
+        let nodes = vec![node(
+            "root",
+            vec![node("child", vec![node("grandchild", Vec::new())])],
+        )];
+
+        let limited = limit_tree_depth(nodes, 2);
+
+        assert_eq!(limited[0].text, "root");
+        assert_eq!(limited[0].children[0].text, "child");
+        assert!(limited[0].children[0].children.is_empty());
+    }
 }
 
 fn paint(text: &str, color: Color) -> String {
