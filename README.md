@@ -1,3 +1,13 @@
+# todo
+
+Ignore ZA headers w/ no children.
+
+# generate
+
+```sh
+ext --yaml . > index.yaml
+```
+
 # basics
 
 Extract heading-based outline trees from Markdown files.
